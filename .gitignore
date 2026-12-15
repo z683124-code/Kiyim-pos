@@ -1,0 +1,71 @@
+# ==============================================================================
+# KIYIM POS — Comprehensive Git Ignore Rules
+# ==============================================================================
+
+# Dependencies
+node_modules/
+/.pnp
+.pnp.js
+
+# Production build and caches
+.next/
+out/
+build/
+dist/
+
+# Environment files and secrets (Never commit secrets!)
+.env
+.env*.local
+.env.development
+.env.test
+.env.production
+.env*
+!.env.example
+!.env.local.example
+.desktop_secret*
+config/.desktop_secret*
+
+# Production database, customer sales, audit logs and backup files (STRICT EXCLUSION)
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.backup
+*.bak
+
+# Temporary scripts, test artifacts and scratch
+scratch/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor and OS system files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+# KIYIM POS production data protection
+pos_store.json
+pos_store.json.*
+backups/
+# Nested project artifacts and secrets
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.local.example
+
+**/.next/
+**/node_modules/
+**/.git/
+**/data/
+**/backups/
+
+*.db
+*.db-wal
+*.db-shm
+*.json.bak
+

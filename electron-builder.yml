@@ -1,0 +1,45 @@
+appId: uz.kiyimpos.desktop
+productName: KIYIM POS
+copyright: Copyright © 2026 KIYIM POS
+
+directories:
+  output: dist
+  buildResources: build-assets
+
+npmRebuild: false
+
+asar: true
+asarUnpack:
+  - ".next/standalone/**/*"
+  - "build-assets/**/*"
+
+files:
+  - "electron/**/*"
+  - ".next/standalone/**/*"
+  - "package.json"
+  - "build-assets/**/*"
+  - "!data/**"
+  - "!data"
+  - "!scratch/**"
+  - "!scripts/**"
+  - "!backups/**"
+  - "!.env*"
+  - "!.git*"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: "build-assets/icon.ico"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "KIYIM POS"
+  artifactName: "KiyimPOS-Setup-${version}.${ext}"
+  deleteAppDataOnUninstall: false
+  uninstallDisplayName: "KIYIM POS — O'chirish"
