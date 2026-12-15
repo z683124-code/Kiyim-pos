@@ -69,3 +69,8 @@ backups/
 *.db-shm
 *.json.bak
 
+
+# Local nested folders and build cache
+/kiyim-pos-prototype/
+/somsa-xona/
+/tsconfig.tsbuildinfo
