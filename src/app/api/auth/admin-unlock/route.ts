@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DBStore } from "@/lib/db";
+import { isDemoReadOnly } from "@/lib/demo-guard";
 import {
   getSessionUser,
   comparePassword,
@@ -63,18 +64,20 @@ export async function POST(req: NextRequest) {
 
     clearRateLimit(rateKey);
 
-    // Update server-side activity timestamp
+    // Update server-side activity timestamp (skipped in Demo Read-Only mode)
     const now = new Date().toISOString();
-    await DBStore.updateUser(user._id, { adminUnlockedAt: now });
+    if (!isDemoReadOnly()) {
+      await DBStore.updateUser(user._id, { adminUnlockedAt: now });
 
-    await DBStore.logAudit({
-      userId: user._id,
-      userName: user.name,
-      userRole: "ADMIN",
-      action: "Admin paneli parol orqali qulfdan chiqarildi (Re-authentication unlock).",
-      entity: "auth",
-      entityId: user._id,
-    });
+      await DBStore.logAudit({
+        userId: user._id,
+        userName: user.name,
+        userRole: "ADMIN",
+        action: "Admin paneli parol orqali qulfdan chiqarildi (Re-authentication unlock).",
+        entity: "auth",
+        entityId: user._id,
+      });
+    }
 
     const response = NextResponse.json({
       success: true,

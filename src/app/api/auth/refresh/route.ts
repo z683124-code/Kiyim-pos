@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DBStore } from "@/lib/db";
+import { isDemoReadOnly } from "@/lib/demo-guard";
 import {
   REFRESH_COOKIE_NAME,
   verifyRefreshToken,
@@ -68,6 +69,31 @@ export async function POST(req: NextRequest) {
     }
 
     const userId = decoded._id;
+
+    // Demo Read-Only mode: stateless refresh without DB writes and without extending refresh token expiry
+    if (isDemoReadOnly()) {
+      const demoUser = await DBStore.getUserById(userId);
+      if (!demoUser || demoUser.isBlocked || demoUser.isPendingApproval || decoded.role !== demoUser.role) {
+        const res = NextResponse.json(
+          { success: false, error: "Foydalanuvchi topilmadi yoki bloklangan" },
+          { status: 401 }
+        );
+        return removeAuthCookies(res);
+      }
+
+      const safe = toSafeUser(demoUser);
+      const newAccessToken = createAccessToken(safe);
+      const res = NextResponse.json({
+        success: true,
+        message: "Token muvaffaqiyatli yangilandi (Demo)",
+        user: safe,
+        token: newAccessToken,
+      });
+      res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+      // Update access token cookies only; keep original refresh token expiry intact
+      setAuthCookies(res, newAccessToken);
+      return res;
+    }
 
     // 2. Server-side single-flight mutex: if a refresh for this user is currently in flight, wait for it
     const existingPromise = inFlightRefreshes.get(userId);

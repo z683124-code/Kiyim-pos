@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DBStore } from "@/lib/db";
+import { isDemoReadOnly } from "@/lib/demo-guard";
 import {
   comparePassword,
   createAccessToken,
@@ -90,10 +91,12 @@ export async function POST(req: NextRequest) {
         const firstReg = registers[0] || { _id: "reg_1", name: "Kassa 1" };
         user.registerId = firstReg._id;
         user.registerName = firstReg.name;
-        await DBStore.updateUser(user._id, {
-          registerId: user.registerId,
-          registerName: user.registerName,
-        });
+        if (!isDemoReadOnly()) {
+          await DBStore.updateUser(user._id, {
+            registerId: user.registerId,
+            registerName: user.registerName,
+          });
+        }
       } else {
         const reg = await DBStore.getRegisterById(user.registerId);
         user.registerName = reg ? reg.name : undefined;
@@ -113,7 +116,9 @@ export async function POST(req: NextRequest) {
       user.adminUnlockedAt = now;
     }
 
-    await DBStore.updateUser(user._id, updates);
+    if (!isDemoReadOnly()) {
+      await DBStore.updateUser(user._id, updates);
+    }
 
     const safe = toSafeUser(user);
     const accessToken = createAccessToken(safe);
@@ -122,14 +127,16 @@ export async function POST(req: NextRequest) {
     if (user.role === "KASSIR") redirectTo = "/cashier";
     if (user.role === "TOVAR_QABUL_QILUVCHI") redirectTo = "/receiver";
 
-    await DBStore.logAudit({
-      userId: user._id,
-      userName: user.name,
-      userRole: user.role,
-      action: `Tizimga muvaffaqiyatli kirdi (${user.role})`,
-      entity: "auth",
-      entityId: user._id,
-    });
+    if (!isDemoReadOnly()) {
+      await DBStore.logAudit({
+        userId: user._id,
+        userName: user.name,
+        userRole: user.role,
+        action: `Tizimga muvaffaqiyatli kirdi (${user.role})`,
+        entity: "auth",
+        entityId: user._id,
+      });
+    }
 
     const response = NextResponse.json({
       success: true,

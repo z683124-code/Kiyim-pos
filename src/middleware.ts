@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isDemoReadOnly, isAllowedInDemoReadOnly } from "@/lib/demo-guard";
 
 const isProd = process.env.NODE_ENV === "production";
 
@@ -62,6 +63,21 @@ async function verifyJwtEdge(
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+
+  // Server-side Demo Read-Only Guard for all mutating API routes
+  if (pathname.startsWith("/api/")) {
+    if (isDemoReadOnly() && !isAllowedInDemoReadOnly(req.method, pathname)) {
+      return NextResponse.json(
+        {
+          success: false,
+          demoReadOnly: true,
+          error: "Demo rejimida ma'lumotlarni o'zgartirish yoki o'chirish taqiqlangan (Read-Only)",
+        },
+        { status: 403 }
+      );
+    }
+    return NextResponse.next();
+  }
 
   // Protected paths check
   const isAdminPath = pathname.startsWith("/admin");
@@ -137,5 +153,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin/:path*", "/cashier/:path*", "/receiver/:path*"],
+  matcher: ["/api/:path*", "/admin/:path*", "/cashier/:path*", "/receiver/:path*"],
 };

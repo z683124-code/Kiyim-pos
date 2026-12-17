@@ -23,12 +23,20 @@ import {
 } from "@/types";
 
 const MONGODB_URI = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/kiyim_pos";
-const DB_NAME = "kiyim_pos";
+const DEFAULT_DB_NAME = "kiyim_pos";
+
+function getMongoDbName(): string {
+  const envName = process.env.MONGODB_DB_NAME;
+  return envName && envName.trim() !== "" ? envName.trim() : DEFAULT_DB_NAME;
+}
+
+import { isDemoReadOnly, isVercelEnvironment } from "./demo-guard";
 
 let mongoClient: MongoClient | null = null;
 let mongoDb: Db | null = null;
 let isMongoConnected = false;
 let mongoConnectionAttempted = false;
+let mongoConnectPromise: Promise<{ isMongoConnected: boolean; mongoDb: Db | null }> | null = null;
 
 // Storage foundation (Desktop & Web modes)
 import {
@@ -276,47 +284,95 @@ function writeLocalStore(data: LocalStoreData) {
 }
 
 export async function getDatabase() {
-  if (!mongoConnectionAttempted) {
-    mongoConnectionAttempted = true;
+  if (isMongoConnected && mongoDb) {
+    return { isMongoConnected, mongoDb };
+  }
+
+  const isVercel = isVercelEnvironment();
+
+  // Desktop / localhost: after one failed attempt, fall back to local SQLite/JSON
+  if (!isVercel && mongoConnectionAttempted) {
+    return { isMongoConnected: false, mongoDb: null };
+  }
+
+  // Single-flight lock: prevent parallel duplicate connections on concurrent requests
+  if (mongoConnectPromise) {
+    return mongoConnectPromise;
+  }
+
+  mongoConnectPromise = (async () => {
+    const uri = process.env.MONGODB_URI || (isVercel ? "" : MONGODB_URI);
+
+    if (isVercel && !uri) {
+      throw new Error(
+        "CRITICAL: Vercel muhitida MONGODB_URI sozlanmagan. SQLite/JSON fallback o‘chirilgan."
+      );
+    }
+
     try {
-      mongoClient = new MongoClient(MONGODB_URI, {
+      const client = new MongoClient(uri, {
         serverSelectionTimeoutMS: 1500,
         connectTimeoutMS: 2000,
       });
-      await mongoClient.connect();
-      mongoDb = mongoClient.db(DB_NAME);
-      isMongoConnected = true;
-      console.log("Connected to MongoDB successfully at", MONGODB_URI);
+      await client.connect();
+      const dbName = getMongoDbName();
+      const db = client.db(dbName);
 
-      // Seed initial registers and products if mongo collections are empty
-      const regCount = await mongoDb.collection("registers").countDocuments();
-      if (regCount === 0) {
-        await mongoDb.collection("registers").insertMany(defaultRegisters as any);
-      }
-      const prodCount = await mongoDb.collection("products").countDocuments();
-      if (prodCount === 0) {
-        await mongoDb.collection("products").insertMany(defaultProducts as any);
-      }
-      const settCount = await mongoDb.collection("settings").countDocuments();
-      if (settCount === 0) {
-        await mongoDb.collection("settings").insertOne({ _id: "global" as any, ...defaultSettings });
-      }
-      const userCount = await mongoDb.collection("users").countDocuments();
-      if (userCount === 0) {
-        const localUsers = readLocalStore().users;
-        if (localUsers.length > 0) {
-          await mongoDb.collection("users").insertMany(localUsers as any);
+      // Seed initial registers/products only in non-demo or non-read-only mode
+      if (!isDemoReadOnly()) {
+        const regCount = await db.collection("registers").countDocuments();
+        if (regCount === 0) {
+          await db.collection("registers").insertMany(defaultRegisters as any);
+        }
+        const prodCount = await db.collection("products").countDocuments();
+        if (prodCount === 0) {
+          await db.collection("products").insertMany(defaultProducts as any);
+        }
+        const settCount = await db.collection("settings").countDocuments();
+        if (settCount === 0) {
+          await db.collection("settings").insertOne({ _id: "global" as any, ...defaultSettings });
+        }
+        const userCount = await db.collection("users").countDocuments();
+        if (userCount === 0 && !isVercel) {
+          const localUsers = readLocalStore().users;
+          if (localUsers.length > 0) {
+            await db.collection("users").insertMany(localUsers as any);
+          }
         }
       }
+
+      mongoClient = client;
+      mongoDb = db;
+      isMongoConnected = true;
+      mongoConnectionAttempted = true;
+      console.log(`Connected to MongoDB successfully (DB: ${dbName})`);
+      return { isMongoConnected: true, mongoDb: db };
     } catch (err) {
-      console.warn("MongoDB connection failed or not running; falling back to high-performance local store engine.", (err as Error).message);
       isMongoConnected = false;
       mongoClient = null;
       mongoDb = null;
-    }
-  }
 
-  return { isMongoConnected, mongoDb };
+      if (isVercel) {
+        // On Vercel, NEVER cache failure permanently and NEVER fall back to SQLite/JSON
+        throw new Error(
+          `CRITICAL: Vercel muhitida MongoDB ga ulanib bo‘lmadi (${(err as Error).message}). SQLite/JSON fallback o‘chirilgan.`
+        );
+      }
+
+      mongoConnectionAttempted = true;
+      console.warn(
+        "MongoDB connection failed or not running; falling back to high-performance local store engine.",
+        (err as Error).message
+      );
+      return { isMongoConnected: false, mongoDb: null };
+    }
+  })();
+
+  try {
+    return await mongoConnectPromise;
+  } finally {
+    mongoConnectPromise = null;
+  }
 }
 
 export class DBStore {

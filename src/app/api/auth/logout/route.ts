@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { removeAuthCookies, getSessionUser } from "@/lib/auth";
 import { DBStore } from "@/lib/db";
+import { isDemoReadOnly } from "@/lib/demo-guard";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
     const user = await getSessionUser(req);
-    if (user) {
+    if (user && !isDemoReadOnly()) {
       // Invalidate refresh token and admin active state on server
       await DBStore.updateUser(user._id, {
         refreshTokenHash: undefined,

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DBStore } from "@/lib/db";
+import { isDemoMode } from "@/lib/desktop-storage";
+import { isDemoReadOnly } from "@/lib/demo-guard";
 import {
   hashPassword,
   createAccessToken,
@@ -20,6 +22,17 @@ const PHONE_REGEX = /^\+?[0-9]{9,15}$/;
 
 export async function POST(req: NextRequest) {
   try {
+    // Demo rejimida ochiq ro'yxatdan o'tish va birinchi Admin bo'lib olish qat'iyan taqiqlangan
+    if (isDemoMode() || isDemoReadOnly()) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Demo rejimida ro‘yxatdan o‘tish o‘chirilgan. Tayyor demo akkauntlardan foydalaning.",
+        },
+        { status: 403 }
+      );
+    }
+
     const body = await req.json();
     const { name, email, phone, role, password, confirmPassword } = body;
 

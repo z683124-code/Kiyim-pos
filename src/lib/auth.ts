@@ -6,6 +6,7 @@ import { DBStore } from "./db";
 import { SafeUser, User, UserRole } from "@/types";
 import { isDesktopMode } from "./desktop-storage";
 import { getOrGeneratePersistentDesktopSecret } from "./desktop-security";
+import { isDemoReadOnly, isAllowedInDemoReadOnly } from "./demo-guard";
 
 // Security Environment Checks
 const isProd = process.env.NODE_ENV === "production";
@@ -180,7 +181,8 @@ export async function getSessionUser(req: NextRequest): Promise<User | null> {
   if (!decoded || !decoded._id) return null;
 
   const user = await DBStore.getUserById(decoded._id);
-  if (!user || user.isBlocked || user.isPendingApproval || !user.refreshTokenHash) return null;
+  if (!user || user.isBlocked || user.isPendingApproval) return null;
+  if (!isDemoReadOnly() && !user.refreshTokenHash) return null;
 
   return user;
 }
@@ -188,6 +190,14 @@ export async function getSessionUser(req: NextRequest): Promise<User | null> {
 // Admin 30-Second Inactivity Lock Check
 export function isUserAdminLocked(user: User, req?: NextRequest): boolean {
   if (user.role !== "ADMIN") return false;
+
+  // In Demo Read-Only mode, DB adminUnlockedAt is not mutated; rely on signed/httpOnly active cookie
+  if (isDemoReadOnly()) {
+    const activeCookie = req?.cookies.get(ADMIN_ACTIVE_COOKIE)?.value;
+    if (!activeCookie) return true;
+    const ts = Number(activeCookie);
+    return isNaN(ts) || Date.now() - ts >= ADMIN_LOCK_TIMEOUT_SECONDS * 1000;
+  }
 
   // 1. Server-side DB timestamp is the primary authoritative source of truth
   if (!user.adminUnlockedAt) return true;
@@ -216,6 +226,16 @@ export async function checkAuth(
   allowedRoles?: UserRole[],
   options?: { requireAdminUnlocked?: boolean }
 ): Promise<{ user: User | null; error?: { status: number; message: string; locked?: boolean } }> {
+  if (isDemoReadOnly() && !isAllowedInDemoReadOnly(req.method, req.nextUrl?.pathname || "")) {
+    return {
+      user: null,
+      error: {
+        status: 403,
+        message: "Demo rejimida ma'lumotlarni o'zgartirish yoki o'chirish taqiqlangan (Read-Only)",
+      },
+    };
+  }
+
   const user = await getSessionUser(req);
   if (!user) {
     return {

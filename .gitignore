@@ -15,11 +15,8 @@ dist/
 
 # Environment files and secrets (Never commit secrets!)
 .env
+.env.*
 .env*.local
-.env.development
-.env.test
-.env.production
-.env*
 !.env.example
 !.env.local.example
 .desktop_secret*
@@ -27,11 +24,22 @@ config/.desktop_secret*
 
 # Production database, customer sales, audit logs and backup files (STRICT EXCLUSION)
 data/
+backups/
+logs/
+pos_store.json
+pos_store*.json
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 *.backup
 *.bak
+*.exe
+*.zip
+kiyim-pos-prototype/
+somsa-xona/
+tsconfig.tsbuildinfo
 
 # Temporary scripts, test artifacts and scratch
 scratch/

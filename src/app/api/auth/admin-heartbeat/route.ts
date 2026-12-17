@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DBStore } from "@/lib/db";
 import { getSessionUser, setAdminActiveCookie, isUserAdminLocked } from "@/lib/auth";
+import { isDemoReadOnly } from "@/lib/demo-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,9 @@ export async function POST(req: NextRequest) {
     // Admin qo'lda yoki 30 soniyalik taymer orqali qulflanishi
     if (body.forceLock) {
       const lockedTime = new Date(0).toISOString();
-      await DBStore.updateUser(user._id, { adminUnlockedAt: lockedTime });
+      if (!isDemoReadOnly()) {
+        await DBStore.updateUser(user._id, { adminUnlockedAt: lockedTime });
+      }
       const res = NextResponse.json({ success: true, adminLocked: true, locked: true });
       res.cookies.delete("kiyim_pos_admin_active");
       return res;
@@ -31,7 +34,9 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date().toISOString();
-    await DBStore.updateUser(user._id, { adminUnlockedAt: now });
+    if (!isDemoReadOnly()) {
+      await DBStore.updateUser(user._id, { adminUnlockedAt: now });
+    }
 
     const res = NextResponse.json({ success: true, activeAt: now });
     res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");

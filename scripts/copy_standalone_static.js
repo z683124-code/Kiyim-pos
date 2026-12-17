@@ -7,6 +7,14 @@ const srcStatic = path.join(projectRoot, '.next', 'static');
 const destStatic = path.join(projectRoot, '.next', 'standalone', '.next', 'static');
 const standaloneData = path.join(projectRoot, '.next', 'standalone', 'data');
 
+const isVercel = process.env.VERCEL === '1' || process.env.VERCEL === 'true';
+const standaloneDir = path.join(projectRoot, '.next', 'standalone');
+
+if (isVercel || !fs.existsSync(standaloneDir)) {
+  console.log('[PostBuild] Skipping Electron standalone static copy (Vercel or non-standalone build).');
+  process.exit(0);
+}
+
 // 1. Copy static assets so chunks and CSS load properly
 if (fs.existsSync(srcStatic)) {
   fs.mkdirSync(destStatic, { recursive: true });
