@@ -30,6 +30,12 @@ function getMongoDbName(): string {
   return envName && envName.trim() !== "" ? envName.trim() : DEFAULT_DB_NAME;
 }
 
+export function redactMongoErrorReason(rawMessage: string): string {
+  return String(rawMessage || "Unknown error")
+    .replace(/mongodb(?:\+srv)?:\/\/[^\s]+/gi, "[REDACTED_URI]")
+    .replace(/[a-z0-9.-]+\.mongodb\.net(?::\d+)?/gi, "[REDACTED_HOST]");
+}
+
 import { isDemoReadOnly, isVercelEnvironment } from "./demo-guard";
 
 let mongoClient: MongoClient | null = null;
@@ -309,13 +315,19 @@ export async function getDatabase() {
       );
     }
 
+    const connectStartedAt = Date.now();
+    const dbName = getMongoDbName();
+    console.info(
+      `[MongoDB] Connecting (db=${dbName}, vercel=${isVercel}, demoReadOnly=${isDemoReadOnly()})...`
+    );
+
     try {
       const client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 1500,
-        connectTimeoutMS: 2000,
+        serverSelectionTimeoutMS: 8000,
+        connectTimeoutMS: 8000,
+        family: 4,
       });
       await client.connect();
-      const dbName = getMongoDbName();
       const db = client.db(dbName);
 
       // Seed initial registers/products only in non-demo or non-read-only mode
@@ -345,24 +357,35 @@ export async function getDatabase() {
       mongoDb = db;
       isMongoConnected = true;
       mongoConnectionAttempted = true;
-      console.log(`Connected to MongoDB successfully (DB: ${dbName})`);
+      console.info(
+        `[MongoDB] Connected successfully (db=${dbName}, durationMs=${Date.now() - connectStartedAt})`
+      );
       return { isMongoConnected: true, mongoDb: db };
-    } catch (err) {
+    } catch (err: any) {
       isMongoConnected = false;
       mongoClient = null;
       mongoDb = null;
 
+      const durationMs = Date.now() - connectStartedAt;
+      const errName = err?.name || "Error";
+      const errCode = err?.code ?? "NONE";
+      const safeReason = redactMongoErrorReason(String(err?.message || "Unknown error"));
+
+      console.error(
+        `[MongoDB] Connection failed (db=${dbName}, durationMs=${durationMs}, name=${errName}, code=${errCode}, reason=${safeReason})`
+      );
+
       if (isVercel) {
         // On Vercel, NEVER cache failure permanently and NEVER fall back to SQLite/JSON
         throw new Error(
-          `CRITICAL: Vercel muhitida MongoDB ga ulanib bo‘lmadi (${(err as Error).message}). SQLite/JSON fallback o‘chirilgan.`
+          `CRITICAL: Vercel muhitida MongoDB ga ulanib bo‘lmadi (code=${errCode}, name=${errName}). SQLite/JSON fallback o‘chirilgan.`
         );
       }
 
       mongoConnectionAttempted = true;
       console.warn(
         "MongoDB connection failed or not running; falling back to high-performance local store engine.",
-        (err as Error).message
+        safeReason
       );
       return { isMongoConnected: false, mongoDb: null };
     }
