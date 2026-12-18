@@ -1,4 +1,5 @@
 import { MongoClient, Db } from "mongodb";
+import dns from "node:dns";
 import fs from "fs";
 import path from "path";
 import {
@@ -33,7 +34,148 @@ function getMongoDbName(): string {
 export function redactMongoErrorReason(rawMessage: string): string {
   return String(rawMessage || "Unknown error")
     .replace(/mongodb(?:\+srv)?:\/\/[^\s]+/gi, "[REDACTED_URI]")
-    .replace(/[a-z0-9.-]+\.mongodb\.net(?::\d+)?/gi, "[REDACTED_HOST]");
+    .replace(/[a-z0-9._%+-]+:[^@\s]+@[^\s]+/gi, "[REDACTED_CREDS]")
+    .replace(/[a-z0-9.-]+\.mongodb\.net(?::\d+)?/gi, "[REDACTED_HOST]")
+    .replace(/\[(?:[0-9a-f:]+)\](?::\d+)?/gi, "[REDACTED_IP]")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "[REDACTED_IP]")
+    .replace(/(?:[0-9a-f]{1,4}:){2,7}:?(?:[0-9a-f]{1,4}:?){1,6}/gi, "[REDACTED_IP]");
+}
+
+export interface SafeMongoServerDiag {
+  type: string;
+  error: {
+    name: string;
+    code: string | number;
+    reason: string;
+  } | null;
+}
+
+export interface SafeMongoDiagnostics {
+  name: string;
+  code: string | number;
+  reason: string;
+  cause: {
+    name: string;
+    code: string | number;
+    reason: string;
+  } | null;
+  serversCount: number;
+  servers: SafeMongoServerDiag[];
+}
+
+export function extractSafeMongoDiagnostics(err: any): SafeMongoDiagnostics {
+  const causeRaw = err?.cause;
+  const cause = causeRaw
+    ? {
+        name: String(causeRaw?.name || "Error"),
+        code: causeRaw?.code ?? "NONE",
+        reason: redactMongoErrorReason(String(causeRaw?.message || "Unknown cause")),
+      }
+    : null;
+
+  const servers: SafeMongoServerDiag[] = [];
+  const serversMap = err?.reason?.servers;
+  if (serversMap && typeof serversMap.values === "function") {
+    for (const srv of serversMap.values()) {
+      const srvErr = srv?.error;
+      servers.push({
+        type: String(srv?.type || "Unknown"),
+        error: srvErr
+          ? {
+              name: String(srvErr?.name || "Error"),
+              code: srvErr?.code ?? "NONE",
+              reason: redactMongoErrorReason(String(srvErr?.message || "Unknown server error")),
+            }
+          : null,
+      });
+    }
+  }
+
+  return {
+    name: String(err?.name || "Error"),
+    code: err?.code ?? "NONE",
+    reason: redactMongoErrorReason(String(err?.message || "Unknown error")),
+    cause,
+    serversCount: servers.length,
+    servers,
+  };
+}
+
+let lastDnsDiagAt = 0;
+const DNS_DIAG_COOLDOWN_MS = 30000;
+const DNS_DIAG_TIMEOUT_MS = 3000;
+
+export interface SafeDnsDiagnosticResult {
+  skipped?: boolean;
+  srvMs: number;
+  srvCount: number;
+  srvErrCode: string | null;
+  txtMs: number;
+  txtCount: number;
+  txtErrCode: string | null;
+}
+
+export async function runSafeMongoDnsDiagnostic(
+  uri: string,
+  resolver: {
+    resolveSrv: (name: string) => Promise<any[]>;
+    resolveTxt: (name: string) => Promise<any[]>;
+  } = dns.promises,
+  options?: { bypassCooldown?: boolean; timeoutMs?: number }
+): Promise<SafeDnsDiagnosticResult> {
+  const now = Date.now();
+  if (!options?.bypassCooldown && now - lastDnsDiagAt < DNS_DIAG_COOLDOWN_MS) {
+    return { skipped: true, srvMs: 0, srvCount: 0, srvErrCode: null, txtMs: 0, txtCount: 0, txtErrCode: null };
+  }
+  if (!options?.bypassCooldown) {
+    lastDnsDiagAt = now;
+  }
+
+  let host = "";
+  try {
+    if (uri.startsWith("mongodb+srv://")) {
+      host = new URL(uri.replace("mongodb+srv://", "https://")).hostname;
+    }
+  } catch {
+    host = "";
+  }
+
+  if (!host) {
+    return { skipped: true, srvMs: 0, srvCount: 0, srvErrCode: "INVALID_SRV_URI", txtMs: 0, txtCount: 0, txtErrCode: "INVALID_SRV_URI" };
+  }
+
+  const timeoutMs = options?.timeoutMs ?? DNS_DIAG_TIMEOUT_MS;
+  const withTimeout = <T,>(p: Promise<T>): Promise<T> =>
+    Promise.race([
+      p,
+      new Promise<T>((_, rej) =>
+        setTimeout(() => rej(Object.assign(new Error("DNS_TIMEOUT"), { code: "ETIMEOUT" })), timeoutMs)
+      ),
+    ]);
+
+  const srvStart = Date.now();
+  let srvCount = 0;
+  let srvErrCode: string | null = null;
+  try {
+    const res = await withTimeout(resolver.resolveSrv(`_mongodb._tcp.${host}`));
+    srvCount = Array.isArray(res) ? res.length : 0;
+  } catch (e: any) {
+    srvErrCode = String(e?.code || e?.name || "DNS_SRV_ERR");
+  }
+  const srvMs = Date.now() - srvStart;
+
+  const txtStart = Date.now();
+  let txtCount = 0;
+  let txtErrCode: string | null = null;
+  try {
+    const res = await withTimeout(resolver.resolveTxt(host));
+    txtCount = Array.isArray(res) ? res.length : 0;
+  } catch (e: any) {
+    txtErrCode = String(e?.code || e?.name || "DNS_TXT_ERR");
+  }
+  const txtMs = Date.now() - txtStart;
+
+  return { srvMs, srvCount, srvErrCode, txtMs, txtCount, txtErrCode };
 }
 
 import { isDemoReadOnly, isVercelEnvironment } from "./demo-guard";
@@ -367,25 +509,32 @@ export async function getDatabase() {
       mongoDb = null;
 
       const durationMs = Date.now() - connectStartedAt;
-      const errName = err?.name || "Error";
-      const errCode = err?.code ?? "NONE";
-      const safeReason = redactMongoErrorReason(String(err?.message || "Unknown error"));
+      const diag = extractSafeMongoDiagnostics(err);
 
       console.error(
-        `[MongoDB] Connection failed (db=${dbName}, durationMs=${durationMs}, name=${errName}, code=${errCode}, reason=${safeReason})`
+        `[MongoDB] Connection failed (db=${dbName}, durationMs=${durationMs}, name=${diag.name}, code=${diag.code}, reason=${diag.reason}, serversCount=${diag.serversCount}, cause=${JSON.stringify(diag.cause)}, servers=${JSON.stringify(diag.servers)})`
       );
+
+      if (process.env.MONGODB_DNS_DIAGNOSTIC === "true" && uri.startsWith("mongodb+srv://")) {
+        try {
+          const dnsDiag = await runSafeMongoDnsDiagnostic(uri);
+          if (!dnsDiag.skipped) {
+            console.info(`[MongoDB DNS Diag] ${JSON.stringify(dnsDiag)}`);
+          }
+        } catch {}
+      }
 
       if (isVercel) {
         // On Vercel, NEVER cache failure permanently and NEVER fall back to SQLite/JSON
         throw new Error(
-          `CRITICAL: Vercel muhitida MongoDB ga ulanib bo‘lmadi (code=${errCode}, name=${errName}). SQLite/JSON fallback o‘chirilgan.`
+          `CRITICAL: Vercel muhitida MongoDB ga ulanib bo‘lmadi (code=${diag.code}, name=${diag.name}). SQLite/JSON fallback o‘chirilgan.`
         );
       }
 
       mongoConnectionAttempted = true;
       console.warn(
         "MongoDB connection failed or not running; falling back to high-performance local store engine.",
-        safeReason
+        diag.reason
       );
       return { isMongoConnected: false, mongoDb: null };
     }
